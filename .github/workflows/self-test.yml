@@ -91,3 +91,13 @@ jobs:
     uses: ./.github/workflows/swift.yml
     with:
       working-directory: fixtures/swift
+
+  docker:
+    uses: ./.github/workflows/docker.yml
+    with:
+      working-directory: fixtures/docker
+
+  terraform:
+    uses: ./.github/workflows/terraform.yml
+    with:
+      working-directory: fixtures/terraform

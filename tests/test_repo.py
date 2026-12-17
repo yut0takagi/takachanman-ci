@@ -1,10 +1,13 @@
 """リポジトリ全体の決まりを確かめる。"""
 
+import re
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
+# 各リポジトリから呼ぶ再利用ワークフロー（道具ごとに 1 つ）
+REUSABLE = ("node", "python", "ruby", "go", "swift", "docker", "terraform")
 
 
 class RepoTest(unittest.TestCase):
@@ -15,6 +18,16 @@ class RepoTest(unittest.TestCase):
             for banned in ("continue-on-error", "|| true"):
                 with self.subTest(file=path.name, banned=banned):
                     self.assertNotIn(banned, text)
+
+    def test_workflows_exist(self) -> None:
+        # 呼び出し側の検査名は「<呼び出し側のジョブ名> / check」になるので、ジョブ名は check にそろえる
+        for name in REUSABLE:
+            with self.subTest(workflow=name):
+                path = WORKFLOWS / f"{name}.yml"
+                self.assertTrue(path.is_file(), f"{path.name} が無い")
+                text = path.read_text(encoding="utf-8")
+                self.assertRegex(text, re.compile(r"^on:\n  workflow_call:", re.M))
+                self.assertRegex(text, re.compile(r"^jobs:\n  check:", re.M))
 
 
 if __name__ == "__main__":
