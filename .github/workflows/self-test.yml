@@ -35,3 +35,20 @@ jobs:
           persist-credentials: false
       # ubuntu-24.04 の python3（3.12）を使う。スクリプトは標準ライブラリだけで書く
       - run: python3 -m unittest discover -s tests -v
+
+  # 見本に各ワークフローを当てる。呼ばれた側は、このリポジトリを checkout して見本のフォルダで動く
+  node-npm:
+    uses: ./.github/workflows/node.yml
+    with:
+      working-directory: fixtures/node-npm
+
+  node-pnpm:
+    uses: ./.github/workflows/node.yml
+    with:
+      working-directory: fixtures/node-pnpm
+
+  # npm init の既定の test は回さない。フォルダ名に日本語とスペースを入れ、パスの扱いも確かめる
+  node-placeholder:
+    uses: ./.github/workflows/node.yml
+    with:
+      working-directory: "fixtures/node テストなし"
