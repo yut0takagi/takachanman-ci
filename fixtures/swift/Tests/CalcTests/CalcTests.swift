@@ -2,7 +2,7 @@ import XCTest
 @testable import Calc
 
 final class CalcTests: XCTestCase {
-    func testAdd() {
-        XCTAssertEqual(add(1, 2), 3)
+    func testSum() {
+        XCTAssertEqual(sum(1, 2), 3)
     }
 }
