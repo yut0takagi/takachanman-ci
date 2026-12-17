@@ -36,6 +36,34 @@ jobs:
       # ubuntu-24.04 の python3（3.12）を使う。スクリプトは標準ライブラリだけで書く
       - run: python3 -m unittest discover -s tests -v
 
+  # add_ci.py が出す ci.yml を、見本全体と見本ごとに作って actionlint にかける。
+  # 呼び出し先をこのリポジトリのワークフローに向け直し、引数の名前と型まで確かめる
+  generated-callers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 見本に add_ci.py を当てて ci.yml を出す
+        run: |
+          gen() {  # $1: リポジトリとして扱うフォルダ、$2: 出すファイルの名前
+            python3 scripts/add_ci.py "$1" --default-branch main --dry-run \
+              | awk '/^# ==> /{keep = ($3 == ".github/workflows/ci.yml"); next} keep' \
+              | sed -E 's#uses: yut0takagi/takachanman-ci/(\.github/workflows/[a-z]+\.yml)@v1#uses: ./\1#' \
+              > ".github/workflows/$2"
+          }
+          gen fixtures generated-all.yml
+          for dir in fixtures/*/; do
+            name=$(basename "$dir")
+            gen "$dir" "generated-$(printf '%s' "$name" | tr -c 'a-z0-9-' '-').yml"
+          done
+          {
+            echo "### generated-callers"
+            echo "- add_ci.py が出した ci.yml: $(find .github/workflows -name 'generated-*.yml' | wc -l) 個"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+
   # 見本に各ワークフローを当てる。呼ばれた側は、このリポジトリを checkout して見本のフォルダで動く
   node-npm:
     uses: ./.github/workflows/node.yml

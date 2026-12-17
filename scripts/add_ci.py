@@ -7,12 +7,25 @@ takachanman-ci の再利用ワークフローを呼ぶ ci.yml を書く。標準
 
 from __future__ import annotations
 
+import argparse
+import functools
+import json
 import os
 import re
+import subprocess
+import sys
 import tomllib
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
+
+# 呼び出す共通リポジトリと、その版
+CI_REPO = "yut0takagi/takachanman-ci"
+CI_REF = "v1"
+# ci.yml のジョブを並べる順
+TOOLS = ("node", "python", "ruby", "go", "swift", "docker", "terraform")
+# 同じ道具のフォルダがこの数以上なら、ジョブを並べずに matrix の 1 ジョブにする
+MATRIX_FROM = 4
 
 # 見ないフォルダ（依存の置き場や build の出力）
 SKIP_DIRS = frozenset({
@@ -90,7 +103,7 @@ def _python_version(path: Path, files: set[str]) -> str | None:
     return None
 
 
-def _python(path: Path, rel: str, files: set[str]) -> Target | str | None:
+def _python(path: Path, rel: str, files: set[str], fallback_version: str | None = None) -> Target | str | None:
     if not files & _PYTHON_MARKERS:
         return None
     # python.yml と同じ順で見分ける
@@ -107,7 +120,7 @@ def _python(path: Path, rel: str, files: set[str]) -> Target | str | None:
     if ".python-version" in files:
         # ワークフローが .python-version を読む
         return Target("python", manager, rel, {})
-    version = _python_version(path, files)
+    version = _python_version(path, files) or fallback_version
     if version is None:
         return "Python の版が決まらない（.python-version を置くか、--python-version を渡す）"
     return Target("python", manager, rel, {"python-version": version})
@@ -142,23 +155,26 @@ def _terraform(path: Path, rel: str, files: set[str]) -> Target | None:
     return None
 
 
-FINDERS: tuple[Finder, ...] = (
-    _node,
-    _python,
-    _ruby,
-    _simple("go", "go.mod"),
-    _simple("swift", "Package.swift"),
-    _simple("docker", "Dockerfile", {"dockerfile": "Dockerfile"}),
-    _terraform,
-)
+def _finders(python_version: str | None) -> tuple[Finder, ...]:
+    return (
+        _node,
+        functools.partial(_python, fallback_version=python_version),
+        _ruby,
+        _simple("go", "go.mod"),
+        _simple("swift", "Package.swift"),
+        _simple("docker", "Dockerfile", {"dockerfile": "Dockerfile"}),
+        _terraform,
+    )
 
 
-def detect(repo_dir: Path, exclude: Sequence[str] = ()) -> list[Target]:
+def detect(repo_dir: Path, exclude: Sequence[str] = (), python_version: str | None = None) -> list[Target]:
     """リポジトリの中の道具をフォルダごとに見分ける。結果はフォルダ、次に tool の順。
 
     道具や版が決まらないフォルダが 1 つでもあれば、ほかを返さずに DetectError を投げる。
+    python_version を渡すと、ファイルから版が決まらない Python のフォルダにその版を使う。
     """
     repo_dir = Path(repo_dir)
+    finders = _finders(python_version)
     excluded = {PurePosixPath(e).as_posix() for e in exclude}
     targets: list[Target] = []
     problems: list[str] = []
@@ -170,7 +186,7 @@ def detect(repo_dir: Path, exclude: Sequence[str] = ()) -> list[Target]:
             if d not in SKIP_DIRS and (d if rel == "." else f"{rel}/{d}") not in excluded
         )
         files = set(filenames)
-        for finder in FINDERS:
+        for finder in finders:
             found = finder(path, rel, files)
             if isinstance(found, Target):
                 targets.append(found)
@@ -179,3 +195,243 @@ def detect(repo_dir: Path, exclude: Sequence[str] = ()) -> list[Target]:
     if problems:
         raise DetectError(sorted(problems))
     return sorted(targets, key=lambda t: (t.directory, t.tool))
+
+
+# ---- 書き出し ----
+
+
+def _q(value: str) -> str:
+    """YAML のダブルクオートの文字列にする（/・スペース・日本語を含んでも 1 つの値になる）。"""
+    return json.dumps(value, ensure_ascii=False)
+
+
+@dataclass(frozen=True)
+class _Job:
+    name: str
+    tool: str
+    targets: tuple[Target, ...]
+
+    @property
+    def matrix(self) -> bool:
+        return len(self.targets) >= MATRIX_FROM
+
+
+def _slug(directory: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", directory.lower()).strip("-")
+
+
+def _jobs(targets: Sequence[Target]) -> list[_Job]:
+    """道具ごとにジョブにまとめる。道具は TOOLS の順、同じ道具の中は渡された順。"""
+    jobs: list[_Job] = []
+    for tool in TOOLS:
+        group = tuple(t for t in targets if t.tool == tool)
+        if not group:
+            continue
+        if len(group) == 1 or len(group) >= MATRIX_FROM:
+            jobs.append(_Job(tool, tool, group))
+            continue
+        used: set[str] = set()
+        for position, target in enumerate(group, start=1):
+            # 英小文字・数字・ハイフンにならないフォルダ名（日本語など）や、重なる名前は連番にする
+            suffix = _slug(target.directory)
+            if not suffix or suffix in used:
+                suffix = str(position)
+            used.add(suffix)
+            jobs.append(_Job(f"{tool}-{suffix}", tool, (target,)))
+    return jobs
+
+
+def _job_lines(job: _Job) -> list[str]:
+    uses = f"    uses: {CI_REPO}/.github/workflows/{job.tool}.yml@{CI_REF}"
+    if not job.matrix:
+        target = job.targets[0]
+        with_lines = []
+        if target.directory != ".":
+            with_lines.append(f"      working-directory: {_q(target.directory)}")
+        with_lines += [f"      {key}: {_q(value)}" for key, value in target.options.items()]
+        return [f"  {job.name}:", uses] + (["    with:", *with_lines] if with_lines else [])
+    keys = sorted({key for t in job.targets for key in t.options})
+    lines = [f"  {job.name}:", "    strategy:", "      fail-fast: false", "      matrix:", "        include:"]
+    for target in job.targets:
+        lines.append(f"          - directory: {_q(target.directory)}")
+        lines += [f"            {key}: {_q(target.options[key])}" for key in keys if key in target.options]
+    lines += [uses, "    with:", "      working-directory: ${{ matrix.directory }}"]
+    lines += [f"      {key}: ${{{{ matrix.{key} }}}}" for key in keys]
+    return lines
+
+
+def render_ci(targets: list[Target], default_branch: str) -> str:
+    """共通の再利用ワークフローを呼ぶ .github/workflows/ci.yml を書く。"""
+    lines = [
+        f"# 共通の CI（{CI_REPO}）を呼ぶ。takachanman-ci の scripts/add_ci.py が書いた",
+        "name: ci",
+        "",
+        "on:",
+        "  pull_request:",
+        "  push:",
+        f"    branches: [{_q(default_branch)}]",
+        "  workflow_dispatch:",
+        "",
+        "permissions:",
+        "  contents: read",
+        "",
+        "# 同じ PR に push し直したら、前の検査を止める（既定のブランチへの push は止めない）",
+        "concurrency:",
+        "  group: ci-${{ github.ref }}",
+        "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+        "",
+        "jobs:",
+    ]
+    for index, job in enumerate(_jobs(targets)):
+        if index:
+            lines.append("")
+        lines += _job_lines(job)
+    return "\n".join(lines) + "\n"
+
+
+# 道具（と入れ方）から Dependabot のエコシステムへ。docker は入れない
+_ECOSYSTEMS = {
+    ("node", "npm"): "npm",
+    ("node", "pnpm"): "npm",
+    ("python", "uv"): "uv",
+    ("python", "pipenv"): "pip",
+    ("python", "pip"): "pip",
+    ("ruby", "ruby"): "bundler",
+    ("go", "go"): "gomod",
+    ("swift", "swift"): "swift",
+    ("terraform", "terraform"): "terraform",
+}
+_ECOSYSTEM_ORDER = ("npm", "uv", "pip", "bundler", "gomod", "swift", "terraform", "github-actions")
+
+
+def render_dependabot(targets: list[Target]) -> str:
+    """.github/dependabot.yml を書く。月 1 回、エコシステムごとに 1 本の PR にまとめ、公開から 7 日待つ。"""
+    directories: dict[str, list[str]] = {"github-actions": ["/"]}
+    for target in targets:
+        ecosystem = _ECOSYSTEMS.get((target.tool, target.manager))
+        if ecosystem is None:
+            continue
+        path = "/" if target.directory == "." else f"/{target.directory}"
+        found = directories.setdefault(ecosystem, [])
+        if path not in found:
+            found.append(path)
+    lines = [
+        "# 依存の更新。月 1 回、エコシステムごとに 1 本の PR にまとめ、公開から 7 日たった版だけを出す。",
+        "# takachanman-ci の scripts/add_ci.py が書いた",
+        "version: 2",
+        "updates:",
+    ]
+    for ecosystem in _ECOSYSTEM_ORDER:
+        if ecosystem not in directories:
+            continue
+        lines += [f"  - package-ecosystem: {_q(ecosystem)}", "    directories:"]
+        lines += [f"      - {_q(path)}" for path in directories[ecosystem]]
+        lines += [
+            "    schedule:",
+            "      interval: monthly",
+            "    cooldown:",
+            "      default-days: 7",
+            "    groups:",
+            f"      {ecosystem}:",
+            '        patterns: ["*"]',
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def required_checks(targets: list[Target]) -> list[str]:
+    """ルールセットの必須の検査に入れる名前。matrix のジョブがあると名前が決まらないので ValueError。"""
+    checks = []
+    for job in _jobs(targets):
+        if job.matrix:
+            raise ValueError(f"{job.name} は matrix のジョブなので、必須の検査の名前が決まらない")
+        checks.append(f"{job.name} / check")
+    return checks
+
+
+# ---- CLI ----
+
+CI_PATH = PurePosixPath(".github/workflows/ci.yml")
+DEPENDABOT_PATH = PurePosixPath(".github/dependabot.yml")
+
+
+def _default_branch(repo_dir: Path) -> str | None:
+    result = subprocess.run(
+        ["git", "-C", str(repo_dir), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        capture_output=True, text=True,
+    )
+    name = result.stdout.strip()
+    if result.returncode != 0 or not name.startswith("origin/"):
+        return None
+    return name.removeprefix("origin/")
+
+
+def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="リポジトリに共通の CI（ci.yml）と dependabot.yml を入れる")
+    parser.add_argument("repo_dir", type=Path, help="リポジトリの作業コピー")
+    parser.add_argument("--default-branch", help="既定のブランチ。無ければ origin/HEAD から読む")
+    parser.add_argument("--exclude", action="append", default=[], metavar="DIR", help="見ないフォルダ（何度でも）")
+    parser.add_argument("--python-version", help="ファイルから版が決まらない Python のフォルダに使う版")
+    parser.add_argument("--node-version", help="すべての Node のフォルダに渡す版")
+    parser.add_argument("--only", choices=["dependabot"], help="dependabot.yml だけを書く")
+    parser.add_argument("--dry-run", action="store_true", help="書かずに標準出力へ出す")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parse_args(argv)
+    repo_dir: Path = args.repo_dir
+    only_dependabot = args.only == "dependabot"
+
+    # 既存のファイルは上書きしない
+    existing = [repo_dir / ".github/dependabot.yml", repo_dir / ".github/dependabot.yaml"]
+    if not only_dependabot:
+        existing.append(repo_dir / CI_PATH)
+    for path in existing:
+        if path.exists():
+            print(f"{path.relative_to(repo_dir).as_posix()} がすでにある。何も書かずに終わる", file=sys.stderr)
+            return 2
+
+    try:
+        targets = detect(repo_dir, args.exclude, python_version=args.python_version)
+    except DetectError as error:
+        print("道具や版が決まらないフォルダがある。直すか、--exclude・--python-version を渡す:", file=sys.stderr)
+        for problem in error.problems:
+            print(problem, file=sys.stderr)
+        return 1
+    if not targets and not only_dependabot:
+        print("道具が見つからない。CI を入れるフォルダが無い", file=sys.stderr)
+        return 1
+    if args.node_version:
+        targets = [
+            replace(t, options={**t.options, "node-version": args.node_version}) if t.tool == "node" else t
+            for t in targets
+        ]
+
+    files: dict[PurePosixPath, str] = {}
+    if not only_dependabot:
+        branch = args.default_branch or _default_branch(repo_dir)
+        if not branch:
+            print("既定のブランチが分からない。--default-branch で渡す", file=sys.stderr)
+            return 2
+        files[CI_PATH] = render_ci(targets, branch)
+    files[DEPENDABOT_PATH] = render_dependabot(targets)
+
+    for rel, text in files.items():
+        if args.dry_run:
+            print(f"# ==> {rel}")
+            print(text, end="")
+        else:
+            path = repo_dir / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            print(f"書いた: {rel}", file=sys.stderr)
+
+    # 見分けた道具・フォルダ・版（tool, manager, directory, options）
+    for t in targets:
+        options = ",".join(f"{k}={v}" for k, v in t.options.items()) or "-"
+        print(f"{t.tool}\t{t.manager}\t{t.directory}\t{options}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
