@@ -1,0 +1,100 @@
+# Ruby（Bundler）のリポジトリの検査。Gemfile.lock どおりに gem を入れ、Rails なら bin/rails test、そうでなければ rake test を回す。
+# 呼び方: uses: yut0takagi/takachanman-ci/.github/workflows/ruby.yml@v1
+name: ruby
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: 検査するフォルダ（リポジトリからの相対パス）
+        type: string
+        default: "."
+      ruby-version:
+        description: Ruby の版。空なら作業フォルダの .ruby-version か .tool-versions。どちらも無ければ失敗する
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: lock と Ruby の版を確かめる
+        id: setup
+        env:
+          RUBY_VERSION_INPUT: ${{ inputs.ruby-version }}
+        run: |
+          if [ ! -f Gemfile.lock ]; then
+            echo "::error::Gemfile.lock が無い。lock どおりに入れるため、bundle lock で作って置く"
+            exit 1
+          fi
+          version=$RUBY_VERSION_INPUT
+          if [ -z "$version" ]; then
+            if [ -f .ruby-version ] || [ -f .tool-versions ]; then
+              # setup-ruby が作業フォルダの .ruby-version か .tool-versions を読む
+              version=default
+            else
+              echo "::error::Ruby の版が決まらない。.ruby-version を置くか、ruby-version を渡す"
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # bundler-cache: Gemfile.lock どおりに入れる（Gemfile とずれていたら失敗する）。用意できない版はその版名を含むエラーで止まる
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ steps.setup.outputs.version }}
+          working-directory: ${{ inputs.working-directory }}
+          bundler-cache: true
+
+      - name: テストの回し方を決める
+        id: kind
+        run: |
+          if [ -x bin/rails ]; then
+            kind=rails
+          elif [ -f Rakefile ]; then
+            # Rakefile が読めなければ、ここで失敗する（「テストなし」にしない）
+            tasks=$(bundle exec rake --all --tasks)
+            if grep -qE '^rake test( |$)' <<<"$tasks"; then kind=rake; else kind=none; fi
+          else
+            kind=none
+          fi
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+
+      - name: test（Rails）
+        if: steps.kind.outputs.kind == 'rails'
+        env:
+          RAILS_ENV: test
+        run: |
+          bin/rails db:prepare
+          bin/rails test
+
+      - name: test（rake）
+        if: steps.kind.outputs.kind == 'rake'
+        run: |
+          bundle exec rake test
+
+      - name: 確かめたことを要約に書く
+        env:
+          DIR: ${{ inputs.working-directory }}
+          KIND: ${{ steps.kind.outputs.kind }}
+        run: |
+          {
+            echo "### ruby（$DIR）"
+            echo "- 入れ方: Bundler（Gemfile.lock どおり）、Ruby $(ruby -e 'print RUBY_VERSION')"
+            case $KIND in
+              rails) echo "- test: bin/rails test を実行して通った" ;;
+              rake) echo "- test: rake test を実行して通った" ;;
+              *) echo "- test: テストなし" ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"

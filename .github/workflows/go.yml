@@ -1,0 +1,59 @@
+# Go（modules）のリポジトリの検査。go.mod の版の Go で依存を落とし、build・vet・test を回す。
+# 呼び方: uses: yut0takagi/takachanman-ci/.github/workflows/go.yml@v1
+name: go
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: 検査するフォルダ（リポジトリからの相対パス）。go.mod があるフォルダ
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # go.mod の go（toolchain があればそちら）の版を入れる。用意できない版はその版名を含むエラーで止まる
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ inputs.working-directory }}/go.mod
+          cache: false
+
+      # go.mod・go.sum を書き換えずに入れる（ずれていたら build で失敗する）
+      - run: go mod download
+      - run: go build ./...
+      - run: go vet ./...
+
+      - name: test
+        id: test
+        run: |
+          go test ./...
+          if [ -n "$(find . -name '*_test.go' -not -path './vendor/*' -print -quit)" ]; then
+            echo "result=passed" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=none" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 確かめたことを要約に書く
+        env:
+          DIR: ${{ inputs.working-directory }}
+          RESULT: ${{ steps.test.outputs.result }}
+        run: |
+          {
+            echo "### go（$DIR）"
+            echo "- 入れ方: go mod download、$(go version | cut -d' ' -f3)"
+            echo "- build・vet: 通った"
+            if [ "$RESULT" = passed ]; then echo "- test: 実行して通った"; else echo "- test: テストなし"; fi
+          } >> "$GITHUB_STEP_SUMMARY"

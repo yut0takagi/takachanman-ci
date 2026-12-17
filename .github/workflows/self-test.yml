@@ -75,3 +75,19 @@ jobs:
     uses: ./.github/workflows/python.yml
     with:
       working-directory: fixtures/python-no-tests
+
+  ruby:
+    uses: ./.github/workflows/ruby.yml
+    with:
+      working-directory: fixtures/ruby
+
+  go:
+    uses: ./.github/workflows/go.yml
+    with:
+      working-directory: fixtures/go
+
+  # macOS の runner で動く（公開リポジトリなので分数はかからない）
+  swift:
+    uses: ./.github/workflows/swift.yml
+    with:
+      working-directory: fixtures/swift

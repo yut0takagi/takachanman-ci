@@ -1,0 +1,66 @@
+# Swift（SwiftPM）のリポジトリの検査。swift build を通し、Tests/ があれば swift test を回す。
+# 呼び方: uses: yut0takagi/takachanman-ci/.github/workflows/swift.yml@v1
+name: swift
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: 検査するフォルダ（リポジトリからの相対パス）。Package.swift があるフォルダ
+        type: string
+        default: "."
+      runs-on:
+        description: 使う runner。Xcode の版を変えたいときに渡す
+        type: string
+        default: macos-15
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: build
+        run: |
+          if [ ! -f Package.swift ]; then
+            echo "::error::Package.swift が無い。SwiftPM のパッケージのフォルダを working-directory に渡す"
+            exit 1
+          fi
+          swift --version
+          # Package.resolved があれば、その版どおりに入れる（ずれていたら失敗する）
+          args=()
+          if [ -f Package.resolved ]; then args+=(--disable-automatic-resolution); fi
+          swift build "${args[@]}"
+
+      - name: test
+        id: test
+        run: |
+          if [ -d Tests ]; then
+            args=()
+            if [ -f Package.resolved ]; then args+=(--disable-automatic-resolution); fi
+            swift test "${args[@]}"
+            echo "result=passed" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=none" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 確かめたことを要約に書く
+        env:
+          DIR: ${{ inputs.working-directory }}
+          RESULT: ${{ steps.test.outputs.result }}
+        run: |
+          {
+            echo "### swift（$DIR）"
+            echo "- 入れ方: SwiftPM、$(swift --version 2>&1 | head -n1)"
+            echo "- build: 通った"
+            if [ "$RESULT" = passed ]; then echo "- test: 実行して通った"; else echo "- test: テストなし"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
