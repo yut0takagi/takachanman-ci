@@ -1,0 +1,14 @@
+# 外のリポジトリと同じ形（@v1）でワークフローを呼べるかを確かめる。タグを打った・動かしたあとに手で実行する
+name: remote-smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  node-npm:
+    uses: yut0takagi/takachanman-ci/.github/workflows/node.yml@v1
+    with:
+      working-directory: fixtures/node-npm
