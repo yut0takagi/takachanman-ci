@@ -98,10 +98,34 @@ jobs:
               ;;
           esac
 
+      - name: 下のフォルダの Python プロジェクトを外す
+        run: |
+          # uv.lock・Pipfile・requirements.txt などを持つ下のフォルダは別のプロジェクト（別のジョブが検査する）。
+          # 依存も版も違うので、ここの構文の確認と pytest からは外す
+          python - "$RUNNER_TEMP" <<'PY'
+          import os, re, sys
+          from pathlib import Path
+
+          markers = {"uv.lock", "Pipfile", "Pipfile.lock", "requirements.txt", "pyproject.toml"}
+          skip = {".git", "node_modules", ".venv", "venv", "vendor", "dist", "build", "__pycache__", ".terraform"}
+          nested = []
+          for current, dirs, files in os.walk("."):
+              dirs[:] = sorted(d for d in dirs if d not in skip)
+              if current != "." and markers & set(files):
+                  nested.append(os.path.relpath(current))
+                  dirs[:] = []
+          exclude = r"(^|/)(\.venv|node_modules)/"
+          if nested:
+              exclude += r"|^\./(" + "|".join(re.escape(d) for d in nested) + ")/"
+          out = Path(sys.argv[1])
+          (out / "compileall-exclude").write_text(exclude)
+          (out / "nested").write_text("".join(d + "\n" for d in nested))
+          PY
+
       - name: 全 .py の構文を確かめる
         run: |
-          # 依存を入れた .venv と node_modules は除く。構文の誤りがあれば失敗する
-          python -m compileall -q -x '(^|/)(\.venv|node_modules)/' .
+          # 依存を入れた .venv と node_modules、下のフォルダの Python プロジェクトは除く。構文の誤りがあれば失敗する
+          python -m compileall -q -x "$(cat "$RUNNER_TEMP/compileall-exclude")" .
 
       - name: pytest を用意する
         id: pytest
@@ -123,8 +147,10 @@ jobs:
       - name: test
         id: test
         run: |
+          args=()
+          while IFS= read -r dir; do args+=("--ignore=$dir"); done < "$RUNNER_TEMP/nested"
           # 終了コード 5 は「テストが 0 件」。テストの無いリポジトリとして通し、要約に書く
-          if .venv/bin/python -m pytest; then
+          if .venv/bin/python -m pytest "${args[@]}"; then
             echo "result=passed" >> "$GITHUB_OUTPUT"
           else
             code=$?
@@ -151,6 +177,8 @@ jobs:
               echo "- 入れ方: $MANAGER（lock どおり）、Python $PYTHON_VERSION"
             fi
             echo "- 構文: 全 .py を確かめた"
+            nested=$(tr '\n' ' ' < "$RUNNER_TEMP/nested")
+            if [ -n "$nested" ]; then echo "- 外した下のフォルダ（別の Python プロジェクト）: $nested"; fi
             if [ "$ADDED" = true ]; then echo "- pytest: 依存に無かったので足した"; fi
             if [ "$RESULT" = passed ]; then echo "- test: 実行して通った"; else echo "- test: テストなし"; fi
           } >> "$GITHUB_STEP_SUMMARY"
