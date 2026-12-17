@@ -27,6 +27,8 @@ class RenderCiTest(unittest.TestCase):
         text = render_ci([Target("go", "go", ".", {})], "main")
         self.assertIn("on:\n  pull_request:\n  push:\n    branches: [\"main\"]\n  workflow_dispatch:\n", text)
         self.assertIn("permissions:\n  contents: read\n", text)
+        # PR は同じ PR の前の検査を止める。push は commit ごとに別のグループにし、待っている検査も取り消さない
+        self.assertIn("  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}\n", text)
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
 
     def test_options_are_passed_quoted(self) -> None:
@@ -55,6 +57,15 @@ class RenderCiTest(unittest.TestCase):
         text = render_ci([Target("node", "npm", "a-b", {}), Target("node", "npm", "a/b", {})], "main")
         jobs = jobs_section(text)
         self.assertIn("\n  node-a-b:\n", jobs)
+        self.assertIn("\n  node-2:\n", jobs)
+
+    def test_numbered_name_skips_used_names(self) -> None:
+        # フォルダ「2」の slug と、連番の 2 がぶつからない
+        jobs = jobs_section(render_ci([Target("node", "npm", "2", {}), Target("node", "npm", "日本語", {})], "main"))
+        self.assertIn("\n  node-2:\n", jobs)
+        self.assertIn("\n  node-3:\n", jobs)
+        jobs = jobs_section(render_ci([Target("node", "npm", "日本語", {}), Target("node", "npm", "1", {})], "main"))
+        self.assertIn("\n  node-1:\n", jobs)
         self.assertIn("\n  node-2:\n", jobs)
 
     def test_four_dirs_become_matrix(self) -> None:

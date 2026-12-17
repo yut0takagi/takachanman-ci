@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -55,7 +55,9 @@ jobs:
 | `docker.yml` | `dockerfile`（`Dockerfile`） | なし | 作業フォルダを起点に build する。push はしない |
 | `terraform.yml` | `terraform-version`（`1.9.8`） | `terraform init -backend=false`（`.terraform.lock.hcl` があればその版どおり） | `fmt -check -recursive`・`validate` |
 
-lock と宣言がずれているとき（`package.json` と合わない `package-lock.json`、古い `Pipfile.lock` など）は、ずれている旨のエラーで失敗します。用意できない言語の版を指定したときは、setup 系の Action がその版名を含むエラーで止まります。
+lock と宣言がずれているとき（`package.json` と合わない `package-lock.json`、古い `Pipfile.lock` など）は、ずれている旨のエラーで失敗します。
+
+古い言語の版は、runner に入れられるものなら入って動きます（Python 3.8、Node 14 など）。依存やテストがその版で動くかは、リポジトリしだいです。入れられない版（ubuntu-24.04 用が無い Python 3.7 以前など）は、setup 系の Action がその版名を含むエラーで止まります。
 
 ### 「テストなし」の意味
 

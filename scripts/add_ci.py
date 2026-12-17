@@ -235,7 +235,10 @@ def _jobs(targets: Sequence[Target]) -> list[_Job]:
             # 英小文字・数字・ハイフンにならないフォルダ名（日本語など）や、重なる名前は連番にする
             suffix = _slug(target.directory)
             if not suffix or suffix in used:
-                suffix = str(position)
+                number = position
+                while str(number) in used:
+                    number += 1
+                suffix = str(number)
             used.add(suffix)
             jobs.append(_Job(f"{tool}-{suffix}", tool, (target,)))
     return jobs
@@ -275,9 +278,10 @@ def render_ci(targets: list[Target], default_branch: str) -> str:
         "permissions:",
         "  contents: read",
         "",
-        "# 同じ PR に push し直したら、前の検査を止める（既定のブランチへの push は止めない）",
+        "# 同じ PR に push し直したら、前の検査を止める。既定のブランチへの push は commit ごとに別のグループにして、",
+        "# 続けて push しても間の commit の検査が取り消されないようにする",
         "concurrency:",
-        "  group: ci-${{ github.ref }}",
+        "  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}",
         "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
         "",
         "jobs:",

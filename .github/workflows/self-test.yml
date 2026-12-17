@@ -98,6 +98,12 @@ jobs:
     with:
       working-directory: fixtures/python-pip
 
+  # ルートと sub/ の両方が Python。ルートの検査は sub/ のテストと構文（3.14 の書き方）を見ない
+  python-nested:
+    uses: ./.github/workflows/python.yml
+    with:
+      working-directory: fixtures/python-nested
+
   # pytest が依存に無いので足して回し、テスト 0 件として通る
   python-no-tests:
     uses: ./.github/workflows/python.yml
