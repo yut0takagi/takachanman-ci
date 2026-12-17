@@ -52,3 +52,26 @@ jobs:
     uses: ./.github/workflows/node.yml
     with:
       working-directory: "fixtures/node テストなし"
+
+  python-uv:
+    uses: ./.github/workflows/python.yml
+    with:
+      working-directory: fixtures/python-uv
+
+  # .python-version を置かず、Pipfile の python_version と同じ版を引数で渡す（add_ci.py が渡す形）
+  python-pipenv:
+    uses: ./.github/workflows/python.yml
+    with:
+      working-directory: fixtures/python-pipenv
+      python-version: "3.12"
+
+  python-pip:
+    uses: ./.github/workflows/python.yml
+    with:
+      working-directory: fixtures/python-pip
+
+  # pytest が依存に無いので足して回し、テスト 0 件として通る
+  python-no-tests:
+    uses: ./.github/workflows/python.yml
+    with:
+      working-directory: fixtures/python-no-tests

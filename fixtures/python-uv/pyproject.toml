@@ -1,0 +1,12 @@
+[project]
+name = "python-uv-fixture"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+# 見本の依存は、公開から 7 日以上たった版だけで固める
+exclude-newer = "2026-12-10T00:00:00Z"

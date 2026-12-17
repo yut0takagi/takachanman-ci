@@ -1,0 +1,16 @@
+[[source]]
+url = "https://pypi.org/simple"
+verify_ssl = true
+name = "pypi"
+
+[packages]
+
+[dev-packages]
+pytest = "==9.2.0"
+iniconfig = "==2.3.1"
+packaging = "==26.4"
+pluggy = "==1.7.0"
+pygments = "==2.21.0"
+
+[requires]
+python_version = "3.12"
