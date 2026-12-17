@@ -1,0 +1,12 @@
+# このリポジトリ自身の Actions の版を、月に 1 回まとめて上げる。公開から 7 日たった版だけを選ぶ
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

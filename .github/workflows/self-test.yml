@@ -1,0 +1,37 @@
+# このリポジトリ自身の検査。ワークフローの書き方（actionlint）と、スクリプトのテスト（unittest）を確かめ、
+# 見本（fixtures/）に各ワークフローを当てて通ることを確かめる
+name: self-test
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同じブランチに push し直したら、前の検査を止める
+concurrency:
+  group: self-test-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # shellcheck も同じイメージに入っていて、run: の中身も検査される
+      - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+
+  unittest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # ubuntu-24.04 の python3（3.12）を使う。スクリプトは標準ライブラリだけで書く
+      - run: python3 -m unittest discover -s tests -v
