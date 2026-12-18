@@ -128,6 +128,34 @@ python3 scripts/new_repo.py my-app --private --tool node:web --tool python:api -
 | 1 | 手順の途中で失敗した。どの手順で止まったかを出す。それより前の手順は戻さないので、GitHub の状態を確かめて続きを手で行う |
 | 2 | 引数の誤り（公開・非公開の指定が無い、Python の版が無い、同じ道具が 4 フォルダ以上で必須の検査が決まらない） |
 
+## 警告を直す版を選ぶ（alert_versions.py）
+
+Dependabot の警告を手で直すときに、上げる先の版を選び、上げたあとの lock を確かめます。決まりは次のとおりです。
+
+- 警告の修正版以上で、締め日（作業日の 7 日前）までに公開された版。修正版と同じメジャーの中で最新を選ぶ
+- 修正版そのものが締め日より新しいときは、修正版を使う
+- 公開日は日本時間の日付で比べる。プレリリース・yank 済みの版は選ばない
+
+```sh
+gh api --paginate "repos/OWNER/REPO/dependabot/alerts?state=open&per_page=100" > alerts.json
+python3 scripts/alert_versions.py plan --alerts alerts.json --repo-dir ~/Develop/some-repo --cutoff 2026-12-11
+# 依存を上げたあと（commit の前）
+python3 scripts/alert_versions.py check --alerts alerts.json --repo-dir ~/Develop/some-repo --base <上げる前の commit> --cutoff 2026-12-11
+```
+
+`plan` は警告の出ている依存ごとに 1 行の TSV を出します。`reason` 列の意味は次のとおりです。
+
+| reason | 意味 |
+| --- | --- |
+| `same-major` | 修正版と同じメジャーの中で、締め日までに公開された最新を選んだ |
+| `patched-too-new` | 締め日までに公開された版が無いので、修正版そのものを選んだ |
+| `major-bump` | 入っている版よりメジャーが上の版でしか直らない。書き換えの大きさを見て決める |
+| `no-patch` | 修正版が無い |
+| `unknown` | 修正版がレジストリに見つからない |
+| `unsupported` | 公開日を読めないエコシステム（swift など） |
+
+`check` は、上げる前の commit から変わった lock（package-lock.json・uv.lock・Pipfile.lock・requirements*.txt・Gemfile.lock・go.mod）を読み、新しく入った版を確かめます。締め日より新しい版（修正版を除く）は `too-new`、レジストリで確かめられない版は `unknown`、読めない lock（pnpm-lock.yaml・yarn.lock・Package.resolved）は `unsupported` として出し、終了コード 1 で終わります。何も無ければ 0、引数の誤りは 2 です。
+
 ## 依存の更新（dependabot.yml）
 
 `add_ci.py` と `new_repo.py` が書く `dependabot.yml` は、次の決まりです。
