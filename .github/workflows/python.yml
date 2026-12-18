@@ -13,6 +13,10 @@ on:
         description: Python の版。空なら作業フォルダの .python-version。どちらも無ければ失敗する
         type: string
         default: ""
+      test-command:
+        description: テストのコマンド。空なら pytest を回す（テストが 0 件なら通す）
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -146,7 +150,15 @@ jobs:
 
       - name: test
         id: test
+        env:
+          COMMAND: ${{ inputs.test-command }}
         run: |
+          if [ -n "$COMMAND" ]; then
+            # 指定のコマンドは終了コードをそのまま使う。0 件で通す扱いは既定の pytest だけ
+            bash -euo pipefail -c "$COMMAND"
+            echo "result=command" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           args=()
           while IFS= read -r dir; do args+=("--ignore=$dir"); done < "$RUNNER_TEMP/nested"
           # 終了コード 5 は「テストが 0 件」。テストの無いリポジトリとして通し、要約に書く
@@ -168,6 +180,7 @@ jobs:
           PYTHON_VERSION: ${{ steps.setup.outputs.version }}
           ADDED: ${{ steps.pytest.outputs.added }}
           RESULT: ${{ steps.test.outputs.result }}
+          TEST_COMMAND: ${{ inputs.test-command }}
         run: |
           {
             echo "### python（$DIR）"
@@ -180,5 +193,9 @@ jobs:
             nested=$(tr '\n' ' ' < "$RUNNER_TEMP/nested")
             if [ -n "$nested" ]; then echo "- 外した下のフォルダ（別の Python プロジェクト）: $nested"; fi
             if [ "$ADDED" = true ]; then echo "- pytest: 依存に無かったので足した"; fi
-            if [ "$RESULT" = passed ]; then echo "- test: 実行して通った"; else echo "- test: テストなし"; fi
+            case $RESULT in
+              passed) echo "- test: 実行して通った" ;;
+              command) echo "- test: 実行して通った（指定のコマンド: $TEST_COMMAND）" ;;
+              *) echo "- test: テストなし" ;;
+            esac
           } >> "$GITHUB_STEP_SUMMARY"

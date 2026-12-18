@@ -1,0 +1,12 @@
+{
+  "name": "fixture-node-commands",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "exit 1",
+    "test": "exit 1",
+    "build:ci": "node -e \"\"",
+    "test:ci": "node --test"
+  }
+}

@@ -47,13 +47,15 @@ jobs:
 
 | ワークフロー | 引数（既定） | 依存の入れ方 | 確かめること |
 | --- | --- | --- | --- |
-| `node.yml` | `node-version`（空なら `.node-version`・`.nvmrc`、無ければ 24） | `package-lock.json` なら `npm ci`、`pnpm-lock.yaml` なら `pnpm install --frozen-lockfile`（pnpm の版は `packageManager`） | `package.json` に `build`・`lint`・`test` があれば回す |
-| `python.yml` | `python-version`（空なら `.python-version`、無ければ失敗） | `uv.lock` なら `uv sync --locked`、`Pipfile.lock` なら `pipenv install --deploy`、無ければ `requirements.txt`（と `requirements-dev.txt`）を pip で | 全 `.py` の構文（`compileall`）。pytest を回す。pytest が依存に無ければ足す |
+| `node.yml` | `node-version`（空なら `.node-version`・`.nvmrc`、無ければ 24）、`build-command`・`test-command`（空なら `package.json` のスクリプト） | `package-lock.json` なら `npm ci`、`pnpm-lock.yaml` なら `pnpm install --frozen-lockfile`（pnpm の版は `packageManager`） | `package.json` に `build`・`lint`・`test` があれば回す |
+| `python.yml` | `python-version`（空なら `.python-version`、無ければ失敗）、`test-command`（空なら pytest） | `uv.lock` なら `uv sync --locked`、`Pipfile.lock` なら `pipenv install --deploy`、無ければ `requirements.txt`（と `requirements-dev.txt`）を pip で | 全 `.py` の構文（`compileall`）。pytest を回す。pytest が依存に無ければ足す |
 | `ruby.yml` | `ruby-version`（空なら `.ruby-version`・`.tool-versions`、無ければ失敗） | setup-ruby の bundler-cache（`Gemfile.lock` どおり） | `bin/rails` があれば `db:prepare` と `bin/rails test`。無ければ Rakefile の `rake test` |
 | `go.yml` | なし（`go.mod` の版） | `go mod download` | `go build`・`go vet`・`go test` |
 | `swift.yml` | `runs-on`（`macos-15`） | SwiftPM（`Package.resolved` があればその版どおり） | `swift build`。`Tests/` があれば `swift test` |
 | `docker.yml` | `dockerfile`（`Dockerfile`） | なし | 作業フォルダを起点に build する。push はしない |
 | `terraform.yml` | `terraform-version`（`1.9.8`） | `terraform init -backend=false`（`.terraform.lock.hcl` があればその版どおり） | `fmt -check -recursive`・`validate` |
+
+`build-command`・`test-command` を渡すと、既定の回し方の代わりにそのコマンドを作業フォルダで走らせます（`bash -euo pipefail -c`）。終了コードが 0 以外なら失敗です。テストを外すために `true` のような何も確かめないコマンドを渡すことはしません。
 
 lock と宣言がずれているとき（`package.json` と合わない `package-lock.json`、古い `Pipfile.lock` など）は、ずれている旨のエラーで失敗します。
 

@@ -135,3 +135,18 @@ jobs:
     uses: ./.github/workflows/terraform.yml
     with:
       working-directory: fixtures/terraform
+
+  # 既定の build・test のスクリプトは必ず失敗する。引数で渡したコマンドに置き換わることを確かめる
+  node-commands:
+    uses: ./.github/workflows/node.yml
+    with:
+      working-directory: fixtures/node-commands
+      build-command: npm run build:ci
+      test-command: npm run test:ci
+
+  # 既定の pytest（全体）だと broken/ で失敗する。引数のコマンドは tests/ だけを回す
+  python-commands:
+    uses: ./.github/workflows/python.yml
+    with:
+      working-directory: fixtures/python-commands
+      test-command: .venv/bin/python -m pytest tests
