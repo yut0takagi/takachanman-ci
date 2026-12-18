@@ -13,6 +13,10 @@ on:
         description: Python の版。空なら作業フォルダの .python-version。どちらも無ければ失敗する
         type: string
         default: ""
+      test-command:
+        description: テストのコマンド。空なら pytest を回す（テストが 0 件なら通す）
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -27,6 +31,10 @@ jobs:
     env:
       # Pipenv も作業フォルダの .venv に入れ、3 つの入れ方で同じ場所を使う
       PIPENV_VENV_IN_PROJECT: "1"
+      # ワークフローが入れる道具の版の上限。Dependabot は上げないので、公開から 7 日たった版へ手で上げる（README）。
+      # 上限なので、古い Python ではその Python で入る範囲の最新が入る（pytest 9.2.0 は 3.10 以上、pipenv 2026.12.6 は 3.11 以上）
+      PIPENV_VERSION: "2026.12.6"
+      PYTEST_VERSION: "9.2.0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -71,6 +79,8 @@ jobs:
       # setup-uv はメジャー版のタグを出していないので、版まで書く
       - uses: astral-sh/setup-uv@v10.4.2
         if: steps.setup.outputs.manager == 'uv'
+        with:
+          version: "0.13.14"
 
       - name: lock どおりに依存を入れる
         env:
@@ -86,7 +96,7 @@ jobs:
               uv sync --locked --all-groups
               ;;
             pipenv)
-              python -m pip install --quiet pipenv
+              python -m pip install --quiet "pipenv<=$PIPENV_VERSION"
               # --deploy: Pipfile.lock が Pipfile とずれていたら失敗する
               pipenv install --deploy --dev --python "$PYTHON_VERSION"
               ;;
@@ -137,16 +147,24 @@ jobs:
           else
             # 依存に pytest が無いリポジトリでも、テストがあれば回せるように足す
             if [ "$MANAGER" = uv ]; then
-              uv pip install --python .venv/bin/python pytest
+              uv pip install --python .venv/bin/python "pytest<=$PYTEST_VERSION"
             else
-              .venv/bin/python -m pip install pytest
+              .venv/bin/python -m pip install "pytest<=$PYTEST_VERSION"
             fi
             echo "added=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: test
         id: test
+        env:
+          COMMAND: ${{ inputs.test-command }}
         run: |
+          if [ -n "$COMMAND" ]; then
+            # 指定のコマンドは終了コードをそのまま使う。0 件で通す扱いは既定の pytest だけ
+            bash -euo pipefail -c "$COMMAND"
+            echo "result=command" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           args=()
           while IFS= read -r dir; do args+=("--ignore=$dir"); done < "$RUNNER_TEMP/nested"
           # 終了コード 5 は「テストが 0 件」。テストの無いリポジトリとして通し、要約に書く
@@ -168,6 +186,7 @@ jobs:
           PYTHON_VERSION: ${{ steps.setup.outputs.version }}
           ADDED: ${{ steps.pytest.outputs.added }}
           RESULT: ${{ steps.test.outputs.result }}
+          TEST_COMMAND: ${{ inputs.test-command }}
         run: |
           {
             echo "### python（$DIR）"
@@ -180,5 +199,9 @@ jobs:
             nested=$(tr '\n' ' ' < "$RUNNER_TEMP/nested")
             if [ -n "$nested" ]; then echo "- 外した下のフォルダ（別の Python プロジェクト）: $nested"; fi
             if [ "$ADDED" = true ]; then echo "- pytest: 依存に無かったので足した"; fi
-            if [ "$RESULT" = passed ]; then echo "- test: 実行して通った"; else echo "- test: テストなし"; fi
+            case $RESULT in
+              passed) echo "- test: 実行して通った" ;;
+              command) echo "- test: 実行して通った（指定のコマンド: $TEST_COMMAND）" ;;
+              *) echo "- test: テストなし" ;;
+            esac
           } >> "$GITHUB_STEP_SUMMARY"

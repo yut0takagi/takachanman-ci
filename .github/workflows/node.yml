@@ -13,6 +13,14 @@ on:
         description: Node の版。空なら作業フォルダの .node-version か .nvmrc、どちらも無ければ 24
         type: string
         default: ""
+      build-command:
+        description: build のコマンド。空なら package.json の build スクリプトがあれば回す
+        type: string
+        default: ""
+      test-command:
+        description: テストのコマンド。空なら package.json の test スクリプトがあれば回す
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -61,11 +69,11 @@ jobs:
       - name: pnpm を入れる
         if: steps.setup.outputs.manager == 'pnpm'
         run: |
-          # package.json の packageManager に書かれた版（例 pnpm@12.28.0+sha512...）を使う。無ければ最新
+          # package.json の packageManager に書かれた版（例 pnpm@12.28.0+sha512...）を使う。無ければ固定の版（README）
           spec=$(jq -r '.packageManager // ""' package.json)
           case $spec in
             pnpm@*) version=${spec#pnpm@}; version=${version%%+*} ;;
-            *) version=latest ;;
+            *) version=12.29.0 ;;
           esac
           npm install --global "pnpm@$version"
 
@@ -82,6 +90,9 @@ jobs:
       # package.json は jq で読む。古い Node（12 以前など）でも、ここで版と関係の無いエラーにならない
       - name: package.json のスクリプトを調べる
         id: scripts
+        env:
+          BUILD_COMMAND: ${{ inputs.build-command }}
+          TEST_COMMAND: ${{ inputs.test-command }}
         run: |
           for name in build lint test; do
             script=$(jq -r --arg name "$name" '.scripts[$name] // ""' package.json)
@@ -89,6 +100,9 @@ jobs:
             if [ -z "$script" ]; then run=false; fi
             # npm init が書く既定の test（必ず失敗する）は、テストが無いのと同じに扱う
             if [ "$name" = test ] && [[ $script == *"no test specified"* ]]; then run=false; fi
+            # 引数でコマンドを渡されたら、スクリプトの有無にかかわらず回す
+            if [ "$name" = build ] && [ -n "$BUILD_COMMAND" ]; then run=true; fi
+            if [ "$name" = test ] && [ -n "$TEST_COMMAND" ]; then run=true; fi
             echo "$name=$run" >> "$GITHUB_OUTPUT"
           done
 
@@ -96,8 +110,13 @@ jobs:
         if: steps.scripts.outputs.build == 'true'
         env:
           MANAGER: ${{ steps.setup.outputs.manager }}
+          COMMAND: ${{ inputs.build-command }}
         run: |
-          "$MANAGER" run build
+          if [ -n "$COMMAND" ]; then
+            bash -euo pipefail -c "$COMMAND"
+          else
+            "$MANAGER" run build
+          fi
 
       - name: lint
         if: steps.scripts.outputs.lint == 'true'
@@ -110,8 +129,13 @@ jobs:
         if: steps.scripts.outputs.test == 'true'
         env:
           MANAGER: ${{ steps.setup.outputs.manager }}
+          COMMAND: ${{ inputs.test-command }}
         run: |
-          "$MANAGER" run test
+          if [ -n "$COMMAND" ]; then
+            bash -euo pipefail -c "$COMMAND"
+          else
+            "$MANAGER" run test
+          fi
 
       - name: 確かめたことを要約に書く
         env:
@@ -121,12 +145,16 @@ jobs:
           BUILD: ${{ steps.scripts.outputs.build }}
           LINT: ${{ steps.scripts.outputs.lint }}
           TEST: ${{ steps.scripts.outputs.test }}
+          BUILD_COMMAND: ${{ inputs.build-command }}
+          TEST_COMMAND: ${{ inputs.test-command }}
         run: |
           mark() { if [ "$1" = true ]; then echo "実行して通った"; else echo "なし"; fi; }
           {
             echo "### node（$DIR）"
             echo "- 入れ方: $MANAGER（lock どおり）、Node $NODE_VERSION"
             echo "- build: $(mark "$BUILD")"
+            if [ -n "$BUILD_COMMAND" ]; then echo "  - 指定のコマンド: $BUILD_COMMAND"; fi
             echo "- lint: $(mark "$LINT")"
             if [ "$TEST" = true ]; then echo "- test: 実行して通った"; else echo "- test: テストなし"; fi
+            if [ -n "$TEST_COMMAND" ]; then echo "  - 指定のコマンド: $TEST_COMMAND"; fi
           } >> "$GITHUB_STEP_SUMMARY"

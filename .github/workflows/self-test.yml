@@ -135,3 +135,31 @@ jobs:
     uses: ./.github/workflows/terraform.yml
     with:
       working-directory: fixtures/terraform
+
+  # 既定の build・test のスクリプトは必ず失敗する。引数で渡したコマンドに置き換わることを確かめる
+  node-commands:
+    uses: ./.github/workflows/node.yml
+    with:
+      working-directory: fixtures/node-commands
+      build-command: npm run build:ci
+      test-command: npm run test:ci
+
+  # 既定の pytest（全体）だと broken/ で失敗する。引数のコマンドは tests/ だけを回す
+  python-commands:
+    uses: ./.github/workflows/python.yml
+    with:
+      working-directory: fixtures/python-commands
+      test-command: .venv/bin/python -m pytest tests
+
+  # Python 3.9。pytest は依存に無いので足す。固定した版（9.2.0）は 3.10 以上なので、3.9 で入る範囲の版が入る
+  python-py39:
+    uses: ./.github/workflows/python.yml
+    with:
+      working-directory: fixtures/python-py39
+
+  # Pipfile の python_version が 3.10。pipenv の固定した版（2026.12.6）は 3.11 以上なので、3.10 で入る範囲の版が入る
+  python-pipenv-py310:
+    uses: ./.github/workflows/python.yml
+    with:
+      working-directory: fixtures/python-pipenv-py310
+      python-version: "3.10"
