@@ -69,11 +69,11 @@ jobs:
       - name: pnpm を入れる
         if: steps.setup.outputs.manager == 'pnpm'
         run: |
-          # package.json の packageManager に書かれた版（例 pnpm@12.28.0+sha512...）を使う。無ければ最新
+          # package.json の packageManager に書かれた版（例 pnpm@12.28.0+sha512...）を使う。無ければ固定の版（README）
           spec=$(jq -r '.packageManager // ""' package.json)
           case $spec in
             pnpm@*) version=${spec#pnpm@}; version=${version%%+*} ;;
-            *) version=latest ;;
+            *) version=12.29.0 ;;
           esac
           npm install --global "pnpm@$version"
 

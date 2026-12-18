@@ -137,6 +137,19 @@ python3 scripts/new_repo.py my-app --private --tool node:web --tool python:api -
 - github-actions はいつも入れる（`ci.yml` の `@v1` などもこれで上がる）
 - エコシステムは npm（npm・pnpm）・uv・pip（Pipenv・pip）・bundler・gomod・swift・terraform。Docker は入れない
 
+## ワークフローが入れる道具の版
+
+上流の新しい版で、呼び出している全リポジトリの CI が一斉に赤くならないよう、ワークフローが入れる道具の版を固定しています。
+
+| 道具 | 版 | 書いてある場所 |
+| --- | --- | --- |
+| pipenv | 2026.12.6 | `python.yml` の `PIPENV_VERSION` |
+| pytest（依存に無いときに足すもの） | 9.2.0 | `python.yml` の `PYTEST_VERSION` |
+| uv | 0.13.14 | `python.yml` の setup-uv の `version` |
+| pnpm（`packageManager` が無いとき） | 12.29.0 | `node.yml` の「pnpm を入れる」 |
+
+Dependabot はここを上げません。年に数回、作業日の 7 日前までに公開された最新の版へ手で上げ、self-test が通ることを確かめてから新しい版として出します。
+
 ## 版の出し方
 
 - 変更は PR で `main` に入れ、`vX.Y.Z` のタグを打ちます

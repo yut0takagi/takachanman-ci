@@ -29,6 +29,17 @@ class RepoTest(unittest.TestCase):
                 self.assertRegex(text, re.compile(r"^on:\n  workflow_call:", re.M))
                 self.assertRegex(text, re.compile(r"^jobs:\n  check:", re.M))
 
+    def test_tools_installed_by_workflows_are_pinned(self) -> None:
+        # 上流の新しい版で 67 リポジトリの CI が一斉に赤くならないよう、ワークフローが入れる道具の版を固定する
+        python = (WORKFLOWS / "python.yml").read_text(encoding="utf-8")
+        node = (WORKFLOWS / "node.yml").read_text(encoding="utf-8")
+        self.assertRegex(python, r'PIPENV_VERSION: "\d+\.\d+\.\d+"')
+        self.assertRegex(python, r'PYTEST_VERSION: "\d+\.\d+\.\d+"')
+        self.assertIn('"pipenv==$PIPENV_VERSION"', python)
+        self.assertIn('"pytest==$PYTEST_VERSION"', python)
+        self.assertRegex(python, r'setup-uv@v[\d.]+\n(?:\s+if: .*\n)?\s+with:\n\s+version: "\d+\.\d+\.\d+"')
+        self.assertNotIn("version=latest", node)
+
 
 if __name__ == "__main__":
     unittest.main()
