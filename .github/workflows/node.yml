@@ -1,0 +1,132 @@
+# Node（npm・pnpm）のリポジトリの検査。lock どおりに依存を入れ、package.json に build・lint・test があれば回す。
+# 呼び方: uses: yut0takagi/takachanman-ci/.github/workflows/node.yml@v1
+name: node
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: 検査するフォルダ（リポジトリからの相対パス）
+        type: string
+        default: "."
+      node-version:
+        description: Node の版。空なら作業フォルダの .node-version か .nvmrc、どちらも無ければ 24
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: パッケージマネージャと Node の版を決める
+        id: setup
+        env:
+          NODE_VERSION_INPUT: ${{ inputs.node-version }}
+        run: |
+          if [ -f package-lock.json ]; then
+            manager=npm
+          elif [ -f pnpm-lock.yaml ]; then
+            manager=pnpm
+          elif [ -f yarn.lock ]; then
+            echo "::error::yarn には対応していない。npm か pnpm の lock を置く"
+            exit 1
+          else
+            echo "::error::lock が無い。lock どおりに入れるため、package-lock.json か pnpm-lock.yaml を置く"
+            exit 1
+          fi
+          version=$NODE_VERSION_INPUT
+          if [ -z "$version" ] && [ -f .node-version ]; then version=$(tr -d '[:space:]' < .node-version); fi
+          if [ -z "$version" ] && [ -f .nvmrc ]; then version=$(tr -d '[:space:]' < .nvmrc); fi
+          version=${version:-24}
+          {
+            echo "manager=$manager"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.setup.outputs.version }}
+
+      - name: pnpm を入れる
+        if: steps.setup.outputs.manager == 'pnpm'
+        run: |
+          # package.json の packageManager に書かれた版（例 pnpm@12.28.0+sha512...）を使う。無ければ最新
+          spec=$(jq -r '.packageManager // ""' package.json)
+          case $spec in
+            pnpm@*) version=${spec#pnpm@}; version=${version%%+*} ;;
+            *) version=latest ;;
+          esac
+          npm install --global "pnpm@$version"
+
+      - name: lock どおりに依存を入れる
+        env:
+          MANAGER: ${{ steps.setup.outputs.manager }}
+        run: |
+          if [ "$MANAGER" = pnpm ]; then
+            pnpm install --frozen-lockfile
+          else
+            npm ci
+          fi
+
+      # package.json は jq で読む。古い Node（12 以前など）でも、ここで版と関係の無いエラーにならない
+      - name: package.json のスクリプトを調べる
+        id: scripts
+        run: |
+          for name in build lint test; do
+            script=$(jq -r --arg name "$name" '.scripts[$name] // ""' package.json)
+            run=true
+            if [ -z "$script" ]; then run=false; fi
+            # npm init が書く既定の test（必ず失敗する）は、テストが無いのと同じに扱う
+            if [ "$name" = test ] && [[ $script == *"no test specified"* ]]; then run=false; fi
+            echo "$name=$run" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: build
+        if: steps.scripts.outputs.build == 'true'
+        env:
+          MANAGER: ${{ steps.setup.outputs.manager }}
+        run: |
+          "$MANAGER" run build
+
+      - name: lint
+        if: steps.scripts.outputs.lint == 'true'
+        env:
+          MANAGER: ${{ steps.setup.outputs.manager }}
+        run: |
+          "$MANAGER" run lint
+
+      - name: test
+        if: steps.scripts.outputs.test == 'true'
+        env:
+          MANAGER: ${{ steps.setup.outputs.manager }}
+        run: |
+          "$MANAGER" run test
+
+      - name: 確かめたことを要約に書く
+        env:
+          DIR: ${{ inputs.working-directory }}
+          MANAGER: ${{ steps.setup.outputs.manager }}
+          NODE_VERSION: ${{ steps.setup.outputs.version }}
+          BUILD: ${{ steps.scripts.outputs.build }}
+          LINT: ${{ steps.scripts.outputs.lint }}
+          TEST: ${{ steps.scripts.outputs.test }}
+        run: |
+          mark() { if [ "$1" = true ]; then echo "実行して通った"; else echo "なし"; fi; }
+          {
+            echo "### node（$DIR）"
+            echo "- 入れ方: $MANAGER（lock どおり）、Node $NODE_VERSION"
+            echo "- build: $(mark "$BUILD")"
+            echo "- lint: $(mark "$LINT")"
+            if [ "$TEST" = true ]; then echo "- test: 実行して通った"; else echo "- test: テストなし"; fi
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,9 @@
+dist/
+node_modules/
+.venv/
+.pytest_cache/
+.build/
+.bundle/
+vendor/
+/go/fixture
+.terraform/

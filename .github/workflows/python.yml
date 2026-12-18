@@ -1,0 +1,184 @@
+# Python（uv・Pipenv・pip）のリポジトリの検査。lock どおりに依存を入れ、全 .py の構文を確かめ、pytest を回す。
+# 呼び方: uses: yut0takagi/takachanman-ci/.github/workflows/python.yml@v1
+name: python
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: 検査するフォルダ（リポジトリからの相対パス）
+        type: string
+        default: "."
+      python-version:
+        description: Python の版。空なら作業フォルダの .python-version。どちらも無ければ失敗する
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      # Pipenv も作業フォルダの .venv に入れ、3 つの入れ方で同じ場所を使う
+      PIPENV_VENV_IN_PROJECT: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 入れ方と Python の版を決める
+        id: setup
+        env:
+          PYTHON_VERSION_INPUT: ${{ inputs.python-version }}
+        run: |
+          if [ -f uv.lock ]; then
+            manager=uv
+          elif [ -f Pipfile.lock ]; then
+            manager=pipenv
+          elif [ -f Pipfile ]; then
+            echo "::error::Pipfile.lock が無い。lock どおりに入れるため、pipenv lock で作って置く"
+            exit 1
+          elif [ -f requirements.txt ]; then
+            manager=pip
+          else
+            echo "::error::依存の書き方が分からない。uv.lock・Pipfile.lock・requirements.txt のどれかを置く"
+            exit 1
+          fi
+          version=$PYTHON_VERSION_INPUT
+          if [ -z "$version" ] && [ -f .python-version ]; then
+            version=$(grep -m1 -v '^[[:space:]]*$' .python-version | tr -d '[:space:]')
+          fi
+          if [ -z "$version" ]; then
+            echo "::error::Python の版が決まらない。.python-version を置くか、python-version を渡す"
+            exit 1
+          fi
+          {
+            echo "manager=$manager"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      # 用意できない版（古すぎる版など）は、ここでその版名を含むエラーになって止まる
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ steps.setup.outputs.version }}
+
+      # setup-uv はメジャー版のタグを出していないので、版まで書く
+      - uses: astral-sh/setup-uv@v10.4.2
+        if: steps.setup.outputs.manager == 'uv'
+
+      - name: lock どおりに依存を入れる
+        env:
+          MANAGER: ${{ steps.setup.outputs.manager }}
+          PYTHON_VERSION: ${{ steps.setup.outputs.version }}
+          # uv も setup-python が入れた Python を使う。別の版を勝手に落としてこない
+          UV_PYTHON: ${{ steps.setup.outputs.version }}
+          UV_PYTHON_DOWNLOADS: never
+        run: |
+          case $MANAGER in
+            uv)
+              # uv.lock が pyproject.toml とずれていたら失敗する
+              uv sync --locked --all-groups
+              ;;
+            pipenv)
+              python -m pip install --quiet pipenv
+              # --deploy: Pipfile.lock が Pipfile とずれていたら失敗する
+              pipenv install --deploy --dev --python "$PYTHON_VERSION"
+              ;;
+            pip)
+              python -m venv .venv
+              args=(-r requirements.txt)
+              if [ -f requirements-dev.txt ]; then args+=(-r requirements-dev.txt); fi
+              .venv/bin/python -m pip install "${args[@]}"
+              ;;
+          esac
+
+      - name: 下のフォルダの Python プロジェクトを外す
+        run: |
+          # uv.lock・Pipfile・requirements.txt などを持つ下のフォルダは別のプロジェクト（別のジョブが検査する）。
+          # 依存も版も違うので、ここの構文の確認と pytest からは外す
+          python - "$RUNNER_TEMP" <<'PY'
+          import os, re, sys
+          from pathlib import Path
+
+          markers = {"uv.lock", "Pipfile", "Pipfile.lock", "requirements.txt", "pyproject.toml"}
+          skip = {".git", "node_modules", ".venv", "venv", "vendor", "dist", "build", "__pycache__", ".terraform"}
+          nested = []
+          for current, dirs, files in os.walk("."):
+              dirs[:] = sorted(d for d in dirs if d not in skip)
+              if current != "." and markers & set(files):
+                  nested.append(os.path.relpath(current))
+                  dirs[:] = []
+          exclude = r"(^|/)(\.venv|node_modules)/"
+          if nested:
+              exclude += r"|^\./(" + "|".join(re.escape(d) for d in nested) + ")/"
+          out = Path(sys.argv[1])
+          (out / "compileall-exclude").write_text(exclude)
+          (out / "nested").write_text("".join(d + "\n" for d in nested))
+          PY
+
+      - name: 全 .py の構文を確かめる
+        run: |
+          # 依存を入れた .venv と node_modules、下のフォルダの Python プロジェクトは除く。構文の誤りがあれば失敗する
+          python -m compileall -q -x "$(cat "$RUNNER_TEMP/compileall-exclude")" .
+
+      - name: pytest を用意する
+        id: pytest
+        env:
+          MANAGER: ${{ steps.setup.outputs.manager }}
+        run: |
+          if .venv/bin/python -c 'import pytest' 2>/dev/null; then
+            echo "added=false" >> "$GITHUB_OUTPUT"
+          else
+            # 依存に pytest が無いリポジトリでも、テストがあれば回せるように足す
+            if [ "$MANAGER" = uv ]; then
+              uv pip install --python .venv/bin/python pytest
+            else
+              .venv/bin/python -m pip install pytest
+            fi
+            echo "added=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: test
+        id: test
+        run: |
+          args=()
+          while IFS= read -r dir; do args+=("--ignore=$dir"); done < "$RUNNER_TEMP/nested"
+          # 終了コード 5 は「テストが 0 件」。テストの無いリポジトリとして通し、要約に書く
+          if .venv/bin/python -m pytest "${args[@]}"; then
+            echo "result=passed" >> "$GITHUB_OUTPUT"
+          else
+            code=$?
+            if [ "$code" -eq 5 ]; then
+              echo "result=none" >> "$GITHUB_OUTPUT"
+            else
+              exit "$code"
+            fi
+          fi
+
+      - name: 確かめたことを要約に書く
+        env:
+          DIR: ${{ inputs.working-directory }}
+          MANAGER: ${{ steps.setup.outputs.manager }}
+          PYTHON_VERSION: ${{ steps.setup.outputs.version }}
+          ADDED: ${{ steps.pytest.outputs.added }}
+          RESULT: ${{ steps.test.outputs.result }}
+        run: |
+          {
+            echo "### python（$DIR）"
+            if [ "$MANAGER" = pip ]; then
+              echo "- 入れ方: pip（requirements.txt）、Python $PYTHON_VERSION"
+            else
+              echo "- 入れ方: $MANAGER（lock どおり）、Python $PYTHON_VERSION"
+            fi
+            echo "- 構文: 全 .py を確かめた"
+            nested=$(tr '\n' ' ' < "$RUNNER_TEMP/nested")
+            if [ -n "$nested" ]; then echo "- 外した下のフォルダ（別の Python プロジェクト）: $nested"; fi
+            if [ "$ADDED" = true ]; then echo "- pytest: 依存に無かったので足した"; fi
+            if [ "$RESULT" = passed ]; then echo "- test: 実行して通った"; else echo "- test: テストなし"; fi
+          } >> "$GITHUB_STEP_SUMMARY"

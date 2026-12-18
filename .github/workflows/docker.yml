@@ -1,0 +1,50 @@
+# Dockerfile を持つリポジトリの検査。作業フォルダを起点にイメージを build する（push はしない）。
+# 呼び方: uses: yut0takagi/takachanman-ci/.github/workflows/docker.yml@v1
+name: docker
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: build の起点にするフォルダ（リポジトリからの相対パス）
+        type: string
+        default: "."
+      dockerfile:
+        description: Dockerfile のパス（作業フォルダからの相対パス）
+        type: string
+        default: Dockerfile
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: build
+        env:
+          DOCKERFILE: ${{ inputs.dockerfile }}
+        run: |
+          if [ ! -f "$DOCKERFILE" ]; then
+            echo "::error::$DOCKERFILE が無い。dockerfile に作業フォルダからのパスを渡す"
+            exit 1
+          fi
+          docker build --file "$DOCKERFILE" .
+
+      - name: 確かめたことを要約に書く
+        env:
+          DIR: ${{ inputs.working-directory }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+        run: |
+          {
+            echo "### docker（$DIR）"
+            echo "- build: $DOCKERFILE から通った（push はしない）"
+          } >> "$GITHUB_STEP_SUMMARY"

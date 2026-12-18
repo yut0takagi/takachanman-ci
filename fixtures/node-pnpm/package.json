@@ -1,0 +1,11 @@
+{
+  "name": "fixture-node-pnpm",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.28.0",
+  "scripts": {
+    "build": "node build.js",
+    "test": "node --test"
+  }
+}

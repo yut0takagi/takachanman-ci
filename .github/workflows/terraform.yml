@@ -1,0 +1,56 @@
+# Terraform のリポジトリの検査。backend につながずに init し、書式（fmt）と構成（validate）を確かめる。
+# 呼び方: uses: yut0takagi/takachanman-ci/.github/workflows/terraform.yml@v1
+name: terraform
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: 検査するフォルダ（リポジトリからの相対パス）。ルートのモジュールがあるフォルダ
+        type: string
+        default: "."
+      terraform-version:
+        description: Terraform の版
+        type: string
+        default: 1.9.8
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+
+      - run: terraform fmt -check -recursive
+
+      - name: init（backend につながない）
+        run: |
+          # .terraform.lock.hcl があれば、その版どおりに入れる（構成とずれていたら失敗する）
+          args=(-backend=false -input=false)
+          if [ -f .terraform.lock.hcl ]; then args+=(-lockfile=readonly); fi
+          terraform init "${args[@]}"
+
+      - run: terraform validate
+
+      - name: 確かめたことを要約に書く
+        env:
+          DIR: ${{ inputs.working-directory }}
+          TERRAFORM_VERSION: ${{ inputs.terraform-version }}
+        run: |
+          {
+            echo "### terraform（$DIR）"
+            echo "- Terraform $TERRAFORM_VERSION"
+            echo "- fmt・validate: 通った（backend にはつながない）"
+          } >> "$GITHUB_STEP_SUMMARY"
