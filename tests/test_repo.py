@@ -35,8 +35,12 @@ class RepoTest(unittest.TestCase):
         node = (WORKFLOWS / "node.yml").read_text(encoding="utf-8")
         self.assertRegex(python, r'PIPENV_VERSION: "\d+\.\d+\.\d+"')
         self.assertRegex(python, r'PYTEST_VERSION: "\d+\.\d+\.\d+"')
-        self.assertIn('"pipenv==$PIPENV_VERSION"', python)
-        self.assertIn('"pytest==$PYTEST_VERSION"', python)
+        # 固定した版は上限にする。古い Python では、その Python で入る範囲の最新が入る
+        # （pytest 9.2.0 は Python 3.10 以上、pipenv 2026.12.6 は 3.11 以上なので、== だと 3.9・3.10 で入らない）
+        self.assertIn('"pipenv<=$PIPENV_VERSION"', python)
+        self.assertIn('"pytest<=$PYTEST_VERSION"', python)
+        self.assertNotIn('"pipenv==$PIPENV_VERSION"', python)
+        self.assertNotIn('"pytest==$PYTEST_VERSION"', python)
         self.assertRegex(python, r'setup-uv@v[\d.]+\n(?:\s+if: .*\n)?\s+with:\n\s+version: "\d+\.\d+\.\d+"')
         self.assertNotIn("version=latest", node)
 

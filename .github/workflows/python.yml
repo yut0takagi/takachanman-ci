@@ -31,7 +31,8 @@ jobs:
     env:
       # Pipenv も作業フォルダの .venv に入れ、3 つの入れ方で同じ場所を使う
       PIPENV_VENV_IN_PROJECT: "1"
-      # ワークフローが入れる道具の版。Dependabot は上げないので、公開から 7 日たった版へ手で上げる（README）
+      # ワークフローが入れる道具の版の上限。Dependabot は上げないので、公開から 7 日たった版へ手で上げる（README）。
+      # 上限なので、古い Python ではその Python で入る範囲の最新が入る（pytest 9.2.0 は 3.10 以上、pipenv 2026.12.6 は 3.11 以上）
       PIPENV_VERSION: "2026.12.6"
       PYTEST_VERSION: "9.2.0"
     steps:
@@ -95,7 +96,7 @@ jobs:
               uv sync --locked --all-groups
               ;;
             pipenv)
-              python -m pip install --quiet "pipenv==$PIPENV_VERSION"
+              python -m pip install --quiet "pipenv<=$PIPENV_VERSION"
               # --deploy: Pipfile.lock が Pipfile とずれていたら失敗する
               pipenv install --deploy --dev --python "$PYTHON_VERSION"
               ;;
@@ -146,9 +147,9 @@ jobs:
           else
             # 依存に pytest が無いリポジトリでも、テストがあれば回せるように足す
             if [ "$MANAGER" = uv ]; then
-              uv pip install --python .venv/bin/python "pytest==$PYTEST_VERSION"
+              uv pip install --python .venv/bin/python "pytest<=$PYTEST_VERSION"
             else
-              .venv/bin/python -m pip install "pytest==$PYTEST_VERSION"
+              .venv/bin/python -m pip install "pytest<=$PYTEST_VERSION"
             fi
             echo "added=true" >> "$GITHUB_OUTPUT"
           fi

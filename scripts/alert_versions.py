@@ -3,6 +3,7 @@
 
 上げる版の決まり: 警告の修正版以上で、締め日（作業日の 7 日前）までに公開されたもの。修正版と同じメジャーの中で最新を選ぶ。
 修正版そのものが締め日より新しいときは修正版を使う。公開日は日本時間の日付で比べる。標準ライブラリだけで動く。
+警告は入っている版ごとに分かれるので、plan は入っている版ごとに、その版に当たる警告だけで上げる先を選ぶ。
 
   gh api --paginate "repos/OWNER/REPO/dependabot/alerts?state=open&per_page=100" > alerts.json
   python3 scripts/alert_versions.py plan --alerts alerts.json --repo-dir . --cutoff 2026-12-11
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import urllib.error
@@ -23,12 +25,20 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from locks import UnsupportedLock, ecosystem_of, normalize_name, parse_lock  # noqa: E402
+from locks import (  # noqa: E402
+    UnsupportedLock,
+    ecosystem_of,
+    is_unsupported_lock,
+    normalize_name,
+    parse_lock,
+    unpinned_requirements,
+)
 from registries import Get, UnsupportedEcosystem, fetch_releases, http_get  # noqa: E402
 from versions import version_key  # noqa: E402
 
 JST = timezone(timedelta(hours=9))
-UNSUPPORTED_LOCKS = ("pnpm-lock.yaml", "yarn.lock", "Package.resolved")
+_RELEASE_PREFIX = re.compile(r"v?(\d+(?:\.\d+)*)")
+_COMPARATOR = re.compile(r"\s*(>=|<=|>|<|=)\s*(\S+)\s*")
 # manifest が lock でないとき（package.json・Pipfile など）に、同じフォルダで探す lock
 LOCKS_FOR = {"npm": ("package-lock.json",), "pip": ("uv.lock", "Pipfile.lock"), "rubygems": ("Gemfile.lock",), "go": ("go.mod",)}
 
@@ -39,6 +49,7 @@ class Alert:
     package: str
     manifest: str
     patched: str | None
+    vulnerable_range: str = ""  # 警告が当たる版の範囲（">= 9.0.0, < 9.0.7" の形）
 
 
 @dataclass(frozen=True)
@@ -60,16 +71,50 @@ class Violation:
     package: str
     version: str
     published: date | None
-    reason: str  # too-new・unknown・unsupported
+    reason: str  # too-new・unknown・unsupported・unpinned
 
 
 def jst_date(when: datetime) -> date:
     return when.astimezone(JST).date()
 
 
+def _release(version: str) -> tuple[int, ...] | None:
+    """版の頭の数字の部分。3.0.0-rc.1 なら (3, 0, 0)。数字で始まらなければ None。"""
+    match = _RELEASE_PREFIX.match(version)
+    return tuple(int(part) for part in match.group(1).split(".")) if match else None
+
+
+def _rank(version: str):
+    """比べるための鍵。プレリリースは同じ数字の安定版のすぐ下に置く。末尾の 0 は無視する（1.0 と 1.0.0 は同じ）。"""
+    release = _release(version)
+    if release is None:
+        return None
+    while len(release) > 1 and release[-1] == 0:
+        release = release[:-1]
+    return (release, version_key(version) is not None)
+
+
 def _sort_key(version: str):
-    key = version_key(version)
-    return (key is None, key or (), version)
+    rank = _rank(version)
+    return (rank is None, rank or ((), False), version)
+
+
+def in_range(version: str, spec: str) -> bool:
+    """版が警告の範囲（">= 9.0.0, < 9.0.7" の形）に入るか。読めない範囲や版は False。"""
+    have = _rank(version)
+    parts = [part for part in spec.split(",") if part.strip()]
+    if have is None or not parts:
+        return False
+    for part in parts:
+        match = _COMPARATOR.fullmatch(part)
+        other = _rank(match.group(2)) if match else None
+        if other is None:
+            return False
+        operator = match.group(1)
+        ok = {">=": have >= other, "<=": have <= other, ">": have > other, "<": have < other, "=": have == other}[operator]
+        if not ok:
+            return False
+    return True
 
 
 def read_alerts(text: str) -> list[Alert]:
@@ -85,17 +130,22 @@ def read_alerts(text: str) -> list[Alert]:
         values.extend(value if isinstance(value, list) else [value])
     alerts = []
     for value in values:
-        if value.get("state") != "open":
+        # gh api のエラー本文（{"message": "Not Found"} など）を「警告 0 件」として通さない
+        if not isinstance(value, dict) or "dependency" not in value or "state" not in value:
+            raise ValueError("Dependabot の警告ではない値がある: " + json.dumps(value, ensure_ascii=False)[:200])
+        if value["state"] != "open":
             continue
         dependency = value["dependency"]
         ecosystem = dependency["package"]["ecosystem"]
-        patched = (value.get("security_vulnerability") or {}).get("first_patched_version")
+        vulnerability = value.get("security_vulnerability") or {}
+        patched = vulnerability.get("first_patched_version")
         alerts.append(
             Alert(
                 ecosystem,
                 normalize_name(ecosystem, dependency["package"]["name"]),
                 dependency["manifest_path"],
                 patched["identifier"] if patched else None,
+                vulnerability.get("vulnerable_version_range") or "",
             )
         )
     return alerts
@@ -110,13 +160,16 @@ def pick(alerts: list[Alert], installed: set[str], releases: dict[str, datetime]
     if not patched:
         return Pick(**base, required=None, target=None, published=None, reason="no-patch")
     required = max(patched, key=_sort_key)
-    required_key = version_key(required)
+    # 修正版がプレリリースでも、同じ数字の安定版とその後ろは直っている。メジャーも数字の部分で見る
+    floor = _rank(required)
+    required_major = _release(required)[0] if floor else None
 
     candidates = []
-    if required_key is not None:
+    if floor is not None:
         for version, when in releases.items():
-            key = version_key(version)
-            if key and key[0] == required_key[0] and key >= required_key and jst_date(when) <= cutoff:
+            if version_key(version) is None:
+                continue
+            if _release(version)[0] == required_major and _rank(version) >= floor and jst_date(when) <= cutoff:
                 candidates.append(version)
     if candidates:
         target, reason = max(candidates, key=_sort_key), "same-major"
@@ -126,9 +179,9 @@ def pick(alerts: list[Alert], installed: set[str], releases: dict[str, datetime]
     else:
         return Pick(**base, required=required, target=None, published=None, reason="unknown")
 
-    if required_key is not None:
-        vulnerable = [version_key(v) for v in installed if version_key(v) and version_key(v) < required_key]
-        if vulnerable and all(key[0] < required_key[0] for key in vulnerable):
+    if floor is not None:
+        vulnerable = [v for v in installed if _rank(v) is not None and _rank(v) < floor]
+        if vulnerable and all(_release(v)[0] < required_major for v in vulnerable):
             reason = "major-bump"
     return Pick(**base, required=required, target=target, published=jst_date(releases[target]), reason=reason)
 
@@ -162,8 +215,24 @@ def _installed(repo_dir: Path, ecosystem: str, manifest: str) -> dict[str, set[s
     return {}
 
 
+def _split_by_installed(alerts: list[Alert], installed: set[str]) -> list[tuple[set[str], list[Alert]]]:
+    """入っている版ごとに当たる警告を集める。当たる警告が同じ版は 1 行にまとめる。
+    どの版にも当たらない警告（範囲が無い・読めない）は、入っている版すべてと 1 行にする。"""
+    rows: dict[tuple[int, ...], set[str]] = {}
+    for version in installed:
+        hits = tuple(i for i, a in enumerate(alerts) if in_range(version, a.vulnerable_range))
+        if hits:
+            rows.setdefault(hits, set()).add(version)
+    used = {i for hits in rows for i in hits}
+    result = [(versions, [alerts[i] for i in hits]) for hits, versions in rows.items()]
+    rest = [a for i, a in enumerate(alerts) if i not in used]
+    if rest:
+        result.append((set(installed), rest))
+    return sorted(result, key=lambda row: sorted(_sort_key(v) for v in row[0]))
+
+
 def plan_repo(alerts: list[Alert], repo_dir: Path, cutoff: date, get: Get) -> list[Pick]:
-    """(ecosystem, manifest, package) ごとに上げる先を選ぶ。修正版の無い警告は別の行にする。"""
+    """(ecosystem, manifest, package) ごとに、入っている版ごとに上げる先を選ぶ。修正版の無い警告は別の行にする。"""
     groups: dict[tuple, list[Alert]] = {}
     for a in alerts:
         groups.setdefault((a.manifest, a.ecosystem, a.package, a.patched is None), []).append(a)
@@ -179,21 +248,31 @@ def plan_repo(alerts: list[Alert], repo_dir: Path, cutoff: date, get: Get) -> li
             picks.append(Pick(ecosystem, manifest, package, tuple(sorted(installed, key=_sort_key)),
                               max((a.patched for a in group), key=_sort_key), None, None, "unsupported"))
             continue
-        picks.append(pick(group, installed, releases, cutoff))
+        for versions, members in _split_by_installed(group, installed):
+            picks.append(pick(members, versions, releases, cutoff))
     return picks
 
 
 def _git(repo_dir: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo_dir), *args], capture_output=True, text=True)
+    return subprocess.run(["git", "-C", str(repo_dir), *args], capture_output=True, encoding="utf-8")
+
+
+def _changed_paths(repo_dir: Path, base_ref: str) -> list[str]:
+    """base_ref から変わったファイルと、まだ add していないファイル。
+    -z で \\0 区切りにする（日本語や引用符を含むパスを git が引用符付きで出すのを避ける）。"""
+    paths: set[str] = set()
+    for args in (("diff", "--name-only", "-z", base_ref), ("ls-files", "--others", "--exclude-standard", "-z")):
+        result = _git(repo_dir, *args)
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip())
+        paths.update(result.stdout.split("\0"))
+    return sorted(paths - {""})
 
 
 def check_repo(repo_dir: Path, base_ref: str, alerts: list[Alert], cutoff: date, get: Get) -> list[Violation]:
-    """base_ref から変わった lock のうち、新しく入った版が締め日より新しい（修正版を除く）か、確かめられないものを返す。"""
-    diff = _git(repo_dir, "diff", "--name-only", base_ref)
-    if diff.returncode != 0:
-        raise RuntimeError(diff.stderr.strip())
-    untracked = _git(repo_dir, "ls-files", "--others", "--exclude-standard").stdout
-    changed = sorted((set(diff.stdout.split("\n")) | set(untracked.split("\n"))) - {""})
+    """base_ref から変わった lock のうち、新しく入った版が締め日より新しい（修正版を除く）か、確かめられないものを返す。
+    requirements の == で固定していない行が増えたら unpinned、読めない lock が変わったら unsupported にする。"""
+    changed = _changed_paths(repo_dir, base_ref)
     allowed = {(a.ecosystem, a.package, a.patched) for a in alerts if a.patched}
     cache: dict = {}
     violations = []
@@ -201,15 +280,19 @@ def check_repo(repo_dir: Path, base_ref: str, alerts: list[Alert], cutoff: date,
         file = repo_dir / path
         if not file.is_file():
             continue
-        if PurePosixPath(path).name in UNSUPPORTED_LOCKS:
+        if is_unsupported_lock(path):
             violations.append(Violation(path, "-", "-", "-", None, "unsupported"))
             continue
         ecosystem = ecosystem_of(path)
         if ecosystem is None:
             continue
-        head = parse_lock(path, file.read_text(encoding="utf-8"))
+        text = file.read_text(encoding="utf-8")
         shown = _git(repo_dir, "show", f"{base_ref}:{path}")
-        base = parse_lock(path, shown.stdout) if shown.returncode == 0 else {}
+        base_text = shown.stdout if shown.returncode == 0 else ""
+        head = parse_lock(path, text)
+        base = parse_lock(path, base_text) if base_text else {}
+        for package, spec in sorted(unpinned_requirements(path, text) - unpinned_requirements(path, base_text)):
+            violations.append(Violation(path, ecosystem, package, spec or "-", None, "unpinned"))
         for package in sorted(head):
             for version in sorted(head[package] - base.get(package, set()), key=_sort_key):
                 releases = _releases(ecosystem, package, get, cache) or {}

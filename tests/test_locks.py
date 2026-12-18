@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from locks import UnsupportedLock, ecosystem_of, normalize_name, parse_lock  # noqa: E402
+from locks import UnsupportedLock, ecosystem_of, is_unsupported_lock, normalize_name, parse_lock  # noqa: E402
 
 
 class ParseLockTest(unittest.TestCase):
@@ -24,6 +24,23 @@ class ParseLockTest(unittest.TestCase):
         self.assertEqual(
             parse_lock("package-lock.json", json.dumps(lock)),
             {"lodash": {"4.17.20", "4.17.21"}, "@babel/core": {"7.1.0"}},
+        )
+
+    def test_package_lock_uses_real_name_of_alias_and_skips_workspace_folders(self) -> None:
+        # 別名（"string-width-cjs": "npm:string-width@^4"）は name に本当の名前がある。
+        # node_modules/ を含まない鍵は workspace のフォルダ（手元のパッケージ）
+        lock = {
+            "packages": {
+                "": {"name": "root"},
+                "node_modules/string-width-cjs": {"name": "string-width", "version": "4.2.3"},
+                "apps/web": {"name": "@x/web", "version": "0.1.0"},
+                "apps/web/node_modules/lodash": {"version": "4.17.21"},
+                "node_modules/@x/web": {"resolved": "apps/web", "link": True},
+            }
+        }
+        self.assertEqual(
+            parse_lock("package-lock.json", json.dumps(lock)),
+            {"string-width": {"4.2.3"}, "lodash": {"4.17.21"}},
         )
 
     def test_package_lock_v1_reads_nested_dependencies(self) -> None:
@@ -61,7 +78,8 @@ class ParseLockTest(unittest.TestCase):
         )
 
     def test_unsupported_locks_raise(self) -> None:
-        for path in ("frontend/pnpm-lock.yaml", "yarn.lock", "Package.resolved"):
+        for path in ("frontend/pnpm-lock.yaml", "yarn.lock", "Package.resolved", "npm-shrinkwrap.json",
+                     "poetry.lock", "pdm.lock", "bun.lock", "bun.lockb"):
             with self.subTest(path=path), self.assertRaises(UnsupportedLock):
                 parse_lock(path, "")
 
@@ -77,6 +95,19 @@ class EcosystemTest(unittest.TestCase):
         self.assertEqual(ecosystem_of("go.mod"), "go")
         self.assertIsNone(ecosystem_of("package.json"))
         self.assertIsNone(ecosystem_of("pnpm-lock.yaml"))
+
+    def test_ecosystem_of_reads_other_requirements_names(self) -> None:
+        self.assertEqual(ecosystem_of("dev-requirements.txt"), "pip")
+        self.assertEqual(ecosystem_of("api/requirements/base.txt"), "pip")
+        self.assertIsNone(ecosystem_of("docs/notes.txt"))
+
+    def test_is_unsupported_lock(self) -> None:
+        for path in ("web/npm-shrinkwrap.json", "poetry.lock", "pdm.lock", "bun.lock", "bun.lockb", "yarn.lock"):
+            with self.subTest(path=path):
+                self.assertTrue(is_unsupported_lock(path))
+        for path in ("package-lock.json", "go.sum", "package.json", "Pipfile"):
+            with self.subTest(path=path):
+                self.assertFalse(is_unsupported_lock(path))
 
     def test_normalize_name(self) -> None:
         self.assertEqual(normalize_name("pip", "Foo_Bar.baz"), "foo-bar-baz")
